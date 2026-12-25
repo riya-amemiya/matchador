@@ -1,0 +1,65 @@
+name: Static Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+          - name: linux-x86_64-v3
+            os: ubuntu-latest
+            rustflags: -C target-cpu=x86-64-v3
+          - name: linux-arm64
+            os: ubuntu-26.04-arm
+          - name: macos-arm64
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install toolchain
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Build
+        run: cargo build --locked --verbose
+
+      - name: Run tests
+        run: cargo test --locked --verbose
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install nightly toolchain
+        run: rustup toolchain install nightly --profile minimal --component rustfmt,clippy
+
+      - name: Check format
+        run: cargo +nightly fmt -- --check
+
+      - name: Clippy
+        run: cargo +nightly clippy --locked --all-targets -- -D warnings
+
+      - name: Check format (fuzz)
+        run: cargo +nightly fmt --manifest-path fuzz/Cargo.toml -- --check
+
+      - name: Clippy (fuzz)
+        run: cargo +nightly clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings -W clippy::pedantic

@@ -1,0 +1,59 @@
+name: Benchmark
+
+on:
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  speed:
+    name: speed (${{ matrix.name }})
+    if: >-
+      (github.event.action == 'labeled' && github.event.label.name == 'benchmark') ||
+      (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'benchmark'))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-latest
+          - name: x86-64
+            os: ubuntu-latest
+          - name: x86-64-v3
+            os: ubuntu-latest
+            rustflags: -C target-cpu=x86-64-v3
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Install toolchain
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Build
+        run: |
+          cp head/benches/speed.rs base/benches/speed.rs
+          for side in base head; do
+            (cd "$side" && cargo bench --bench speed --no-run --message-format=json) \
+              | jq -r 'select(.executable != null) | .executable' > "$side.path"
+          done
+
+      - name: Compare
+        run: python3 head/.github/bench/compare.py "$(cat base.path)" "$(cat head.path)" 5 | tee -a "$GITHUB_STEP_SUMMARY"
