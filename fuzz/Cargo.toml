@@ -1,0 +1,25 @@
+[package]
+name = "matchador-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+matchador = { path = ".." }
+regex = "=1.13.2"
+
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "compare"
+path = "fuzz_targets/compare.rs"
+test = false
+doc = false
+bench = false

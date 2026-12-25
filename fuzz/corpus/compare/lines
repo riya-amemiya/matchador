@@ -1,0 +1,2 @@
+(?m)^\s*(\d+) (?P<word>panicked)$ÿ12 passed
+  7 panicked
