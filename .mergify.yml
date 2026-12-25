@@ -1,0 +1,45 @@
+shared:
+  ci_checks: &ci_checks
+    - check-success = test (linux-x86_64)
+    - check-success = test (linux-x86_64-v3)
+    - check-success = test (linux-arm64)
+    - check-success = test (macos-arm64)
+    - check-success = lint
+  fuzz_checks: &fuzz_checks
+    - check-success = PR (address)
+    - -files ~= ^(src/|fuzz/|\.clusterfuzzlite/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/cflite_.*\.yml$)
+
+merge_protections_settings:
+  auto_merge_conditions:
+    - -draft
+
+merge_protections:
+  - name: Main
+    if:
+      - base = main
+    success_conditions:
+      - and: *ci_checks
+  - name: Maintainer review
+    if:
+      - author != riya-amemiya
+      - or:
+          - author != dependabot[bot]
+          - "#commits-unverified > 0"
+          - commits[*].email_author ~= ^(?!(49699333\+dependabot\[bot\]|37929162\+mergify\[bot\])@users\.noreply\.github\.com$)
+          - commits[*].email_committer ~= ^(?!noreply@github\.com$)
+    success_conditions:
+      - approved-reviews-by = riya-amemiya
+
+queue_rules:
+  - name: default
+    merge_method: squash
+    batch_size: 20
+    queue_conditions:
+      - and: *ci_checks
+      - or: *fuzz_checks
+    merge_conditions:
+      - and: *ci_checks
+      - or: *fuzz_checks
+
+conflict_resolvers:
+  - auto: true
