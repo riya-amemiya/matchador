@@ -88,6 +88,16 @@ and refuses a pattern deeper than the nest limit, which bounds the recursion
 of the parser. An error message repeats the pattern with a caret under the
 column of the error. Backreferences are refused.
 
+The syntax is that of the `regex` crate, down to the corners of a class. A
+`-` or `]` right after `[` or `[^` is a literal, `a--b` is a difference and
+no range, and a class such as `\d` at either end of a range is an error. The
+operators `&&`, `--`, and `~~` apply from left to right, and under the `i`
+flag `Parser::combine` folds the case of each operand before it applies the
+operator. Under the `x` flag whitespace and comments may also stand inside a
+class, a count, an escape such as `\x{ 41 }`, and between `(` and `?`. An
+item with a count of `{0}` becomes `Hir::Empty`, so `parse` drops the names
+of the groups in it, and the groups after the last one that is left.
+
 `hir::Hir` has eight variants: `Empty`, `Literal` of bytes, `Class`, `Look`,
 `Repeat`, `Capture`, `Concat`, and `Alt`. `Hir::concat` flattens nested
 concatenations and joins adjacent literals into one, so `panicked` is one
@@ -480,11 +490,13 @@ check every one of these rules against it.
 `check` builds a pattern with this crate and with `regex::bytes::Regex`, and
 requires that both refuse it or that both agree on every haystack: the spans
 of `find_iter`, `is_match`, the count of the matches, the span of
-`captures_read`, and every capture group. `matches_agree_with_the_regex_crate`
+`captures_read`, every capture group, and the names of the groups.
+`matches_agree_with_the_regex_crate`
 runs a fixed list of patterns over fixed haystacks with invalid UTF-8,
 case-folding characters, and line endings. Other tests generate thousands of
 patterns or haystacks with an xorshift generator and a fixed seed: random
-patterns, literal jumps inside and outside the alphabet of the prefix,
+patterns, random strings of syntax tokens inside and outside a class, which
+are often no valid pattern, literal jumps inside and outside the alphabet of the prefix,
 literal sets, case-insensitive alternations, and haystacks around the
 lengths at which a prefilter changes its way. `check_set` does the same for
 `RegexSet`, also with a DFA size limit of 0, which makes the DFA give up.
