@@ -13,6 +13,10 @@ fn check(pattern: &str, hays: &[&[u8]]) {
     let ours = Regex::new(pattern);
     match (&theirs, &ours) {
         (Ok(t), Ok(o)) => {
+            assert!(
+                o.capture_names().eq(t.capture_names()),
+                "names of {pattern:?}"
+            );
             for hay in hays {
                 assert_eq!(
                     spans_ours(o, hay),
@@ -227,6 +231,132 @@ fn matches_agree_with_the_regex_crate() {
 }
 
 #[test]
+fn class_syntax_agrees_with_the_regex_crate() {
+    let ascii: Vec<u8> = (0..=0x7f).collect();
+    for pattern in [
+        "[--a]",
+        "[--/]",
+        r"[^--\x00]",
+        "[---]",
+        "[]-a]",
+        "[^]-a]",
+        "[-]a]",
+        "[!-[]",
+        "[a-[b]]",
+        r"[\d-z]",
+        r"[a-\d]",
+        r"[\w-]",
+        "[[:digit:]-a]",
+        "[a--b]",
+        "[a----b]",
+        "[--b--a]",
+        "[&&a]",
+        "[a&&]",
+        "[a-z&&b-y--c-x~~a-d]",
+        "[a&b~c-d]",
+        "(?i)[a-z&&A-Z]",
+        "(?i)[a-z--A-Z]",
+        "(?i)[a-z~~A-Z]",
+        "(?i-u)[a-z&&A-Z]",
+        "(?i)[[:lower:]]",
+        "(?i)[[:^lower:]]",
+        "(?i-u)[[:^lower:]]",
+        "[[:^alpha:]&&[:word:]]",
+        "[[:foo:]]",
+        "[[:alpha]",
+        "(?x)[ ^a]",
+        "(?x)[ ^ ]a]",
+        "(?x)[ - - a ]",
+        "(?x)[a- ]",
+        "(?x)[a - c]",
+        "(?x)[a - - c]",
+        "(?x)[a - # b\n c]",
+        "(?x)[a - # ]\n c]",
+        "(?x)[a - #\n ]",
+        "[a",
+        "[a-",
+        "[^",
+        "[-",
+        "[]",
+        r"[a\",
+        r"[\b]",
+        "(?-u)[a-\u{e9}]",
+    ] {
+        check(pattern, &[&ascii]);
+    }
+}
+
+#[test]
+fn escapes_and_counts_agree_with_the_regex_crate() {
+    for pattern in [
+        r"\x{0000000061}",
+        r"\x{0061}",
+        r"\x{110000}",
+        r"\x{1000000061}",
+        r"\x{}",
+        r"\x{61",
+        r"\x{6g}",
+        r"\x6",
+        r"\x6g",
+        r"\ud800",
+        r"(?x)\x 6 1",
+        r"(?x)\x { 6 1 }",
+        r"(?x)\u 0 0 6 1",
+        r"(?x)\p { L u }",
+        r"(?x)\p L",
+        r"(?x)\b{ start - half }a",
+        r"(?x)\b{ 2 }",
+        r"\b{ start }a",
+        r"\b{start",
+        r"\b{sta1rt}",
+        r"\b{foo}",
+        r"\b{",
+        "a{ 2 }",
+        "a{ 2 , 3 }",
+        "a{2, }",
+        "a{2 ,}",
+        "a{,2}",
+        "a{99999999999}",
+        "(?x)a{2, }",
+        "(?x)a{ # two\n 2 }",
+        "(?x)a{1 0}",
+        "(?x)a{2} ?",
+        "(?x)a{2,3} # lazy\n ?",
+        "(?x)a* ?",
+        "(?x)( ?:a)b",
+        "(?x)( ?P<n>a)b",
+        "(?x)( ?<n>a)b",
+        "( ?:a)b",
+        "(?P<a.b[0]>a)",
+        "(?P<.a>a)",
+        "(?P<[>a)",
+        "(?P<1a>a)",
+        "(?P<\u{b2}>a)",
+        "(?P<a\u{b2}>a)",
+        "(?P<\u{e9}>a)",
+    ] {
+        check(pattern, HAYS);
+    }
+}
+
+#[test]
+fn groups_repeated_zero_times_are_left_out_as_in_the_regex_crate() {
+    for pattern in [
+        "(a){0}",
+        "(a){0}b",
+        "(a){0}(b)",
+        "(?P<x>a){0}(?P<y>b)(?P<z>c){0,0}",
+        "(?P<x>a){0}(?P<x>b)",
+        "(a(b){0}(c))",
+        "((a)|(b){0})+",
+        "(?:a|(b)){0}c",
+        "(a){0,1}b",
+    ] {
+        check(pattern, HAYS);
+    }
+}
+
+#[test]
 fn find_at_uses_bytes_before_the_start_as_context() {
     let ours = Regex::new(r"\bfoo").unwrap();
     let theirs = regex::bytes::Regex::new(r"\bfoo").unwrap();
@@ -395,6 +525,124 @@ fn random_patterns_agree_with_the_regex_crate() {
             if group {
                 pattern.push(')');
                 pattern.push_str(reps[next(reps.len())]);
+            }
+        }
+        check(&pattern, hays);
+    }
+}
+
+#[test]
+fn random_syntax_agrees_with_the_regex_crate() {
+    let class = [
+        "[",
+        "]",
+        "^",
+        "-",
+        "-",
+        "--",
+        "&&",
+        "~~",
+        "&",
+        "a",
+        "c",
+        "z",
+        "A",
+        "!",
+        "0",
+        " ",
+        "#",
+        "\n",
+        r"\d",
+        r"\W",
+        r"\-",
+        r"\]",
+        r"\[",
+        r"\b",
+        r"\x41",
+        r"\x{5b}",
+        r"\pL",
+        "[:alpha:]",
+        "[:^lower:]",
+        "[:foo:]",
+        "[:",
+        ":]",
+        "k",
+        "\u{e9}",
+    ];
+    let outside = [
+        "a",
+        "b",
+        "k",
+        " ",
+        "#",
+        "\n",
+        ".",
+        "^",
+        "$",
+        "|",
+        "(",
+        ")",
+        "(?:",
+        "(?i)",
+        "(?x)",
+        "(?-x)",
+        "(?i-u:",
+        "(?",
+        "?",
+        ":",
+        "?P<n>",
+        "(?<m>",
+        "*",
+        "+",
+        "?",
+        "{",
+        "}",
+        "{2}",
+        "{0}",
+        "{,2}",
+        "{2, }",
+        "{ 1 , 2 }",
+        ",",
+        "1",
+        r"\d",
+        r"\b",
+        r"\b{start}",
+        r"\b{ end }",
+        r"\b{",
+        r"\x41",
+        r"\x{ 41 }",
+        r"\x 4",
+        r"\p{ Lu }",
+        r"\p L",
+        r"\",
+        "-",
+        "]",
+        "\u{e9}",
+    ];
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let ascii: Vec<u8> = (0..=0x7f).collect();
+    let hays: &[&[u8]] = &[
+        &ascii,
+        b"aab b  k 1A\nab\n-[a]",
+        "a\u{e9}k\u{212a}b".as_bytes(),
+    ];
+    for round in 0..2_000 {
+        let mut pattern = String::from(["", "", "(?x)", "(?i)"][next(4)]);
+        for _ in 0..=next(5) {
+            if round % 2 == 0 || next(5) == 0 {
+                pattern.push('[');
+                for _ in 0..next(8) {
+                    pattern.push_str(class[next(class.len())]);
+                }
+                pattern.push(']');
+            } else {
+                pattern.push_str(outside[next(outside.len())]);
             }
         }
         check(&pattern, hays);
