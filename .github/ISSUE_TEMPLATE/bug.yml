@@ -1,0 +1,55 @@
+name: Bug report
+description: Report a missing or wrong match, a pattern that is refused wrongly, a panic, or a slow search
+labels: ["bug"]
+body:
+  - type: checkboxes
+    id: existing
+    attributes:
+      label: Existing issues
+      options:
+        - label: I have searched existing issues
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of matchador
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: rust
+    attributes:
+      label: Rust version and target
+      description: The first line of `rustc -vV` and its `host`
+      placeholder: rustc 1.97.0, x86_64-unknown-linux-gnu
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: The matches, and the ones of the `regex` crate when you compared them
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: The pattern, the flags of the builder, and the haystack
+      render: rust
+    validations:
+      required: true
+  - type: checkboxes
+    id: coc
+    attributes:
+      label: Code of Conduct
+      description: By submitting this issue, you agree to follow our [Code of Conduct](https://github.com/riya-amemiya/matchador/blob/main/CODE_OF_CONDUCT.md).
+      options:
+        - label: I agree to follow this project's Code of Conduct
+          required: true

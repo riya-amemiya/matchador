@@ -5,6 +5,8 @@ shared:
     - check-success = test (linux-arm64)
     - check-success = test (macos-arm64)
     - check-success = lint
+    - check-success = Analyze (actions)
+    - check-success = Analyze (rust)
   fuzz_checks: &fuzz_checks
     - check-success = PR (address)
     - -files ~= ^(src/|fuzz/|\.clusterfuzzlite/|Cargo\.toml$|Cargo\.lock$|\.github/workflows/cflite_.*\.yml$)
