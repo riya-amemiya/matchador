@@ -56,10 +56,18 @@ pub(crate) fn parse(pattern: &str, options: Options) -> Result<Parsed, String> {
         Ok(_) => return Err(parser.error("unopened group")),
         Err(err) => return Err(err),
     };
-    Ok(Parsed {
-        hir,
-        names: parser.names,
-    })
+    let mut kept = vec![false; parser.names.len()];
+    kept[0] = true;
+    hir.captures(&mut kept);
+    let groups = kept.iter().rposition(|kept| *kept).map_or(1, |at| at + 1);
+    let names = parser
+        .names
+        .into_iter()
+        .zip(kept)
+        .take(groups)
+        .map(|(name, kept)| name.filter(|_| kept))
+        .collect();
+    Ok(Parsed { hir, names })
 }
 
 enum Item {
@@ -70,6 +78,12 @@ enum Item {
 enum ClassAtom {
     Char(u32),
     Set(Vec<(u32, u32)>),
+}
+
+enum ClassOp {
+    Intersection,
+    Difference,
+    SymmetricDifference,
 }
 
 struct Parser<'p> {
@@ -139,6 +153,20 @@ impl Parser<'_> {
 
     fn peek_at(&self, offset: usize) -> Option<char> {
         self.chars.get(self.pos + offset).map(|&(_, c)| c)
+    }
+
+    fn peek_space(&self) -> Option<char> {
+        if !self.flags.has(Flags::IGNORE_WHITESPACE) {
+            return self.peek_at(1);
+        }
+        let mut rest = self.chars[self.pos + 1..]
+            .iter()
+            .map(|&(_, c)| c)
+            .filter(|c| !c.is_whitespace());
+        match rest.next() {
+            Some('#') => rest.next(),
+            next => next,
+        }
     }
 
     fn bump(&mut self) -> Option<char> {
@@ -256,12 +284,14 @@ impl Parser<'_> {
         };
         let lazy = self.eat('?');
         let sub = std::mem::replace(last, Hir::Empty);
-        *last = Hir::Repeat {
-            min,
-            max,
-            greedy: lazy == self.flags.has(Flags::SWAP_GREED),
-            sub: Box::new(sub),
-        };
+        if max != Some(0) {
+            *last = Hir::Repeat {
+                min,
+                max,
+                greedy: lazy == self.flags.has(Flags::SWAP_GREED),
+                sub: Box::new(sub),
+            };
+        }
         Ok(())
     }
 
@@ -269,22 +299,18 @@ impl Parser<'_> {
         while self.peek().is_some_and(char::is_whitespace) {
             self.pos += 1;
         }
-        let start = self.pos;
-        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+        let mut text = String::new();
+        while let Some(c) = self.peek().filter(char::is_ascii_digit) {
+            text.push(c);
             self.pos += 1;
+            self.skip_whitespace();
         }
-        if start == self.pos {
-            return Err(self.error("repetition quantifier expects a valid decimal"));
-        }
-        let text: String = self.chars[start..self.pos]
-            .iter()
-            .map(|&(_, c)| c)
-            .collect();
         let value = text
             .parse::<u32>()
             .map_err(|_| self.error("repetition quantifier expects a valid decimal"))?;
         while self.peek().is_some_and(char::is_whitespace) {
             self.pos += 1;
+            self.skip_whitespace();
         }
         Ok(value)
     }
@@ -294,14 +320,13 @@ impl Parser<'_> {
             return Err(self.error("repetition operator missing expression"));
         }
         self.bump();
+        self.skip_whitespace();
         if self.peek().is_none() {
             return Err(self.error("unclosed counted repetition"));
         }
         let min = self.decimal()?;
         let max = if self.eat(',') {
-            while self.peek().is_some_and(char::is_whitespace) {
-                self.pos += 1;
-            }
+            self.skip_whitespace();
             if self.peek() == Some('}') {
                 None
             } else {
@@ -313,6 +338,7 @@ impl Parser<'_> {
         if !self.eat('}') {
             return Err(self.error("unclosed counted repetition"));
         }
+        self.skip_whitespace();
         if max.is_some_and(|max| max < min) {
             return Err(self.error("invalid repetition count range, the start must be <= the end"));
         }
@@ -322,6 +348,7 @@ impl Parser<'_> {
     fn parse_group(&mut self) -> Result<Item, String> {
         self.bump();
         self.enter()?;
+        self.skip_whitespace();
         let saved = self.flags;
         let item = if self.eat('?') {
             if self.rest_starts_with("P<") {
@@ -372,10 +399,12 @@ impl Parser<'_> {
             match self.bump() {
                 None => return Err(self.error("unclosed capture group name")),
                 Some('>') => break,
-                Some(c) if c == '_' || c == '.' || c == '[' || c == ']' || c.is_alphanumeric() => {
-                    if name.is_empty() && c.is_ascii_digit() {
-                        return Err(self.error("invalid capture group character"));
-                    }
+                Some(c)
+                    if c == '_'
+                        || c.is_alphabetic()
+                        || (!name.is_empty()
+                            && (matches!(c, '.' | '[' | ']') || c.is_alphanumeric())) =>
+                {
                     name.push(c);
                 }
                 Some(_) => return Err(self.error("invalid capture group character")),
@@ -482,7 +511,7 @@ impl Parser<'_> {
 
     fn dot(&self) -> Result<Hir, String> {
         let unicode = self.flags.has(Flags::UNICODE);
-        let max = if unicode { MAX } else { 0xff };
+        let max = self.max();
         let term = u32::from(self.term);
         let ranges = match (
             self.flags.has(Flags::DOT_MATCHES_NEW_LINE),
@@ -573,21 +602,24 @@ impl Parser<'_> {
         if self.peek() != Some('{') {
             return Ok(None);
         }
-        let mut end = self.pos + 1;
-        while self
-            .chars
-            .get(end)
-            .is_some_and(|&(_, c)| c.is_ascii_alphabetic() || c == '-')
-        {
-            end += 1;
+        let start = self.pos;
+        self.bump();
+        self.skip_whitespace();
+        let mut name = String::new();
+        while let Some(c) = self.peek().filter(|c| c.is_ascii_alphabetic() || *c == '-') {
+            name.push(c);
+            self.bump();
+            self.skip_whitespace();
         }
-        if end == self.pos + 1 || self.chars.get(end).map(|&(_, c)| c) != Some('}') {
+        if name.is_empty() {
+            self.pos = start;
             return Ok(None);
         }
-        let name: String = self.chars[self.pos + 1..end]
-            .iter()
-            .map(|&(_, c)| c)
-            .collect();
+        if !self.eat('}') {
+            return Err(self.error(
+                "special word boundary assertion is either unclosed or contains an invalid character",
+            ));
+        }
         let look = match name.as_str() {
             "start" => Look::WordStart { unicode },
             "end" => Look::WordEnd { unicode },
@@ -599,7 +631,6 @@ impl Parser<'_> {
                 ));
             }
         };
-        self.pos = end + 1;
         Ok(Some(look))
     }
 
@@ -648,15 +679,18 @@ impl Parser<'_> {
     }
 
     fn hex(&mut self, digits: usize) -> Result<(u32, bool), String> {
+        self.skip_whitespace();
         let braced = self.eat('{');
-        let mut value: u32 = 0;
-        let mut count = 0;
-        loop {
+        let mut text = String::new();
+        while braced || text.len() < digits {
+            self.skip_whitespace();
             match self.peek() {
-                Some('}') if braced => {
+                Some('}') if braced => break,
+                Some(c) if c.is_ascii_hexdigit() => {
+                    text.push(c);
                     self.bump();
-                    break;
                 }
+                Some(_) => return Err(self.error("invalid hexadecimal digit")),
                 None => {
                     return Err(self.error(if braced {
                         "unclosed hexadecimal literal"
@@ -664,38 +698,25 @@ impl Parser<'_> {
                         "incomplete escape sequence, reached end of pattern prematurely"
                     }));
                 }
-                Some(c) => {
-                    let Some(d) = c.to_digit(16) else {
-                        return Err(self.error("invalid hexadecimal digit"));
-                    };
-                    if count >= 8 {
-                        return Err(self.error("hexadecimal literal is not a Unicode scalar value"));
-                    }
-                    value = value * 16 + d;
-                    count += 1;
-                    self.bump();
-                    if !braced && count == digits {
-                        break;
-                    }
-                }
             }
         }
-        if braced && count == 0 {
-            return Err(self.error("hexadecimal literal empty"));
+        if braced {
+            self.bump();
+            if text.is_empty() {
+                return Err(self.error("hexadecimal literal empty"));
+            }
         }
-        if !self.flags.has(Flags::UNICODE) && !braced && digits == 2 && value <= 0xff {
-            return Ok((value, true));
-        }
-        if char::from_u32(value).is_none() {
-            return Err(self.error("hexadecimal literal is not a Unicode scalar value"));
-        }
-        Ok((value, false))
+        let value = u32::from_str_radix(&text, 16)
+            .ok()
+            .filter(|value| char::from_u32(*value).is_some())
+            .ok_or_else(|| self.error("hexadecimal literal is not a Unicode scalar value"))?;
+        let raw = !self.flags.has(Flags::UNICODE) && !braced && digits == 2;
+        Ok((value, raw))
     }
 
     fn escape_set(&mut self) -> Result<Vec<(u32, u32)>, String> {
         let c = self.bump().unwrap_or('d');
         let unicode = self.flags.has(Flags::UNICODE);
-        let max = if unicode { MAX } else { 0xff };
         let (set, negated) = match c {
             'd' | 'D' => (
                 if unicode {
@@ -725,9 +746,11 @@ impl Parser<'_> {
                 if !unicode {
                     return Err(self.error("Unicode not allowed here"));
                 }
+                self.skip_whitespace();
                 let name = if self.eat('{') {
                     let mut name = String::new();
                     loop {
+                        self.skip_whitespace();
                         match self.bump() {
                             None => return Err(self.error("unclosed Unicode class")),
                             Some('}') => break,
@@ -755,134 +778,141 @@ impl Parser<'_> {
             }
         };
         Ok(if negated {
-            unicode::negate(&set, max)
+            unicode::negate(&set, self.max())
         } else {
             set
         })
+    }
+
+    fn max(&self) -> u32 {
+        if self.flags.has(Flags::UNICODE) {
+            MAX
+        } else {
+            0xff
+        }
+    }
+
+    fn fold(&self, set: &[(u32, u32)]) -> Vec<(u32, u32)> {
+        if !self.flags.has(Flags::CASE_INSENSITIVE) {
+            unicode::normalize_ranges(set.to_vec())
+        } else if self.flags.has(Flags::UNICODE) {
+            unicode::fold(set)
+        } else {
+            unicode::fold_ascii(set)
+        }
     }
 
     fn parse_bracket(&mut self) -> Result<Vec<(u32, u32)>, String> {
         self.bump();
         self.enter()?;
-        let max = if self.flags.has(Flags::UNICODE) {
-            MAX
-        } else {
-            0xff
-        };
+        self.skip_whitespace();
         let negated = self.eat('^');
-        let mut set = self.class_union(true)?;
+        self.skip_whitespace();
+        let mut ranges = Vec::new();
+        while self.eat('-') {
+            ranges.push((u32::from('-'), u32::from('-')));
+            self.skip_whitespace();
+        }
+        if ranges.is_empty() && self.eat(']') {
+            ranges.push((u32::from(']'), u32::from(']')));
+        }
+        let mut left = None;
         loop {
             self.skip_whitespace();
-            if self.eat(']') {
-                break;
+            match self.peek() {
+                None => return Err(self.error("unclosed character class")),
+                Some(']') => break,
+                Some('[') => ranges.extend(match self.ascii_bracket() {
+                    Some(set) => set,
+                    None => self.parse_bracket()?,
+                }),
+                Some(_) => {
+                    if let Some(op) = self.class_op() {
+                        left = Some((op, self.combine(left, &ranges)));
+                        ranges.clear();
+                    } else {
+                        ranges.extend(self.class_range()?);
+                    }
+                }
             }
-            let op = if self.rest_starts_with("&&") {
-                0
-            } else if self.rest_starts_with("--") {
-                1
-            } else if self.rest_starts_with("~~") {
-                2
-            } else {
-                return Err(self.error("unclosed character class"));
-            };
-            self.pos += 2;
-            let rhs = self.class_union(false)?;
-            set = match op {
-                0 => unicode::intersect(&set, &rhs),
-                1 => unicode::subtract(&set, &rhs, max),
-                _ => unicode::symmetric_difference(&set, &rhs, max),
-            };
         }
-        if self.flags.has(Flags::CASE_INSENSITIVE) {
-            set = if self.flags.has(Flags::UNICODE) {
-                unicode::fold(&set)
-            } else {
-                unicode::fold_ascii(&set)
-            };
-        }
+        self.bump();
         self.depth -= 1;
+        let set = self.fold(&self.combine(left, &ranges));
         Ok(if negated {
-            unicode::negate(&set, max)
+            unicode::negate(&set, self.max())
         } else {
             set
         })
     }
 
-    fn class_union(&mut self, first: bool) -> Result<Vec<(u32, u32)>, String> {
-        let mut ranges: Vec<(u32, u32)> = Vec::new();
-        let mut start = first;
-        loop {
-            self.skip_whitespace();
-            let Some(c) = self.peek() else {
-                return Err(self.error("unclosed character class"));
-            };
-            if !start
-                && (c == ']'
-                    || self.rest_starts_with("&&")
-                    || self.rest_starts_with("~~")
-                    || (self.rest_starts_with("--") && !ranges.is_empty()))
-            {
-                return Ok(unicode::normalize_ranges(ranges));
-            }
-            if start && (self.rest_starts_with("&&") || self.rest_starts_with("~~")) {
-                return Ok(ranges);
-            }
-            start = false;
-            match self.class_atom()? {
-                ClassAtom::Set(set) => ranges.extend(set),
-                ClassAtom::Char(lo) => {
-                    self.skip_whitespace();
-                    if self.peek() == Some('-')
-                        && self.peek_at(1).is_some_and(|n| n != ']')
-                        && !self.rest_starts_with("--")
-                    {
-                        self.bump();
-                        self.skip_whitespace();
-                        let ClassAtom::Char(hi) = self.class_atom()? else {
-                            return Err(self.error("invalid range boundary, must be a literal"));
-                        };
-                        if hi < lo {
-                            return Err(self.error(
-                                "invalid character class range, the start must be <= the end",
-                            ));
-                        }
-                        ranges.push((lo, hi));
-                    } else {
-                        ranges.push((lo, lo));
-                    }
-                }
+    fn class_op(&mut self) -> Option<ClassOp> {
+        let op = if self.rest_starts_with("&&") {
+            ClassOp::Intersection
+        } else if self.rest_starts_with("--") {
+            ClassOp::Difference
+        } else if self.rest_starts_with("~~") {
+            ClassOp::SymmetricDifference
+        } else {
+            return None;
+        };
+        self.pos += 2;
+        Some(op)
+    }
+
+    fn combine(
+        &self,
+        left: Option<(ClassOp, Vec<(u32, u32)>)>,
+        right: &[(u32, u32)],
+    ) -> Vec<(u32, u32)> {
+        let right = self.fold(right);
+        match left {
+            None => right,
+            Some((ClassOp::Intersection, left)) => unicode::intersect(&left, &right),
+            Some((ClassOp::Difference, left)) => unicode::subtract(&left, &right, self.max()),
+            Some((ClassOp::SymmetricDifference, left)) => {
+                unicode::symmetric_difference(&left, &right, self.max())
             }
         }
     }
 
+    fn ascii_bracket(&mut self) -> Option<Vec<(u32, u32)>> {
+        let rest = self.pattern[self.chars[self.pos].0..].strip_prefix("[:")?;
+        let name = &rest[..rest.find(":]")?];
+        let (negated, class) = name
+            .strip_prefix('^')
+            .map_or((false, name), |class| (true, class));
+        let set = self.fold(&ascii_class(class)?);
+        self.pos += name.len() + 4;
+        Some(if negated {
+            unicode::negate(&set, self.max())
+        } else {
+            set
+        })
+    }
+
+    fn class_range(&mut self) -> Result<Vec<(u32, u32)>, String> {
+        let first = self.class_atom()?;
+        self.skip_whitespace();
+        if self.peek() != Some('-') || matches!(self.peek_space(), Some(']' | '-')) {
+            return Ok(match first {
+                ClassAtom::Char(c) => vec![(c, c)],
+                ClassAtom::Set(set) => set,
+            });
+        }
+        self.bump();
+        self.skip_whitespace();
+        let (ClassAtom::Char(lo), ClassAtom::Char(hi)) = (first, self.class_atom()?) else {
+            return Err(self.error("invalid range boundary, must be a literal"));
+        };
+        if hi < lo {
+            return Err(self.error("invalid character class range, the start must be <= the end"));
+        }
+        Ok(vec![(lo, hi)])
+    }
+
     fn class_atom(&mut self) -> Result<ClassAtom, String> {
         match self.peek() {
-            Some('[') => {
-                if self.rest_starts_with("[:") {
-                    let rest = &self.pattern[self.chars[self.pos].0 + 2..];
-                    if let Some(end) = rest.find(":]") {
-                        let name = &rest[..end];
-                        let (negated, name) = match name.strip_prefix('^') {
-                            Some(n) => (true, n),
-                            None => (false, name),
-                        };
-                        if let Some(set) = ascii_class(name) {
-                            self.pos += rest[..end + 2].chars().count() + 2;
-                            let max = if self.flags.has(Flags::UNICODE) {
-                                MAX
-                            } else {
-                                0xff
-                            };
-                            return Ok(ClassAtom::Set(if negated {
-                                unicode::negate(&set, max)
-                            } else {
-                                set
-                            }));
-                        }
-                    }
-                }
-                Ok(ClassAtom::Set(self.parse_bracket()?))
-            }
             Some('\\') => {
                 if let Some('d' | 'D' | 's' | 'S' | 'w' | 'W' | 'p' | 'P') = self.peek_at(1) {
                     self.bump();
