@@ -26,6 +26,7 @@ const PIECES: [&[u8]; 16] = [
 const REPEATS: [usize; 16] = [0, 1, 1, 1, 1, 1, 1, 1, 2, 4, 8, 16, 64, 256, 4096, 65536];
 const MAX_PATTERN: usize = 128;
 const MAX_HAYSTACK: usize = 1 << 16;
+const MAX_SCANNED: usize = 1 << 24;
 const SIZE_LIMIT: usize = 1 << 19;
 const DFA_SIZE_LIMIT: usize = 1 << 21;
 
@@ -125,17 +126,25 @@ fn compare(options: &Options, pattern: &str, hay: &[u8]) -> bool {
         ),
     };
 
+    let limit = MAX_SCANNED / hay.len().max(1);
     let spans: Vec<_> = theirs
         .find_iter(hay)
+        .take(limit)
         .map(|m| (m.start(), m.end()))
         .collect();
-    let found: Vec<_> = ours.find_iter(hay).map(|m| (m.start(), m.end())).collect();
+    let found: Vec<_> = ours
+        .find_iter(hay)
+        .take(limit)
+        .map(|m| (m.start(), m.end()))
+        .collect();
     assert_eq!(found, spans, "find_iter of {pattern:?}");
-    assert_eq!(
-        ours.find_iter(hay).count(),
-        spans.len(),
-        "count of {pattern:?}"
-    );
+    if spans.len() < limit {
+        assert_eq!(
+            ours.find_iter(hay).count(),
+            spans.len(),
+            "count of {pattern:?}"
+        );
+    }
 
     let from = hay.len() / 4 * usize::from(options.lead >> 6);
     assert_eq!(

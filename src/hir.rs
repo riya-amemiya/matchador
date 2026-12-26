@@ -208,4 +208,20 @@ impl Hir {
             Hir::Empty | Hir::Literal(_) | Hir::Class(_) => {}
         }
     }
+
+    pub(crate) fn captures(&self, kept: &mut [bool]) {
+        match self {
+            Hir::Capture { index, sub } => {
+                kept[*index as usize] = true;
+                sub.captures(kept);
+            }
+            Hir::Repeat { sub, .. } => sub.captures(kept),
+            Hir::Concat(items) | Hir::Alt(items) => {
+                for item in items {
+                    item.captures(kept);
+                }
+            }
+            Hir::Empty | Hir::Literal(_) | Hir::Class(_) | Hir::Look(_) => {}
+        }
+    }
 }
