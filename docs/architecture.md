@@ -538,8 +538,8 @@ difference, because `regex` holds the properties of Unicode 16.0.0.
 A search for all matches takes quadratic time in both crates when each match
 is found only after a scan to the end of the haystack, as with `.+%|o` on a
 run of `o`. `MAX_SCANNED` divided by the length of the haystack is the number
-of matches that the target compares, so every match counts up to 4 KiB, and
-the first 256 do at 64 KiB.
+of matches that the target compares, so every match counts up to 1 KiB, and
+the first 16 do at 64 KiB.
 
 The files in `fuzz/corpus/compare` are the seeds. `.clusterfuzzlite/` builds
 the target for ClusterFuzzLite, and the workflows `cflite_pr.yml`,

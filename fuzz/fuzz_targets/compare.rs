@@ -26,7 +26,7 @@ const PIECES: [&[u8]; 16] = [
 const REPEATS: [usize; 16] = [0, 1, 1, 1, 1, 1, 1, 1, 2, 4, 8, 16, 64, 256, 4096, 65536];
 const MAX_PATTERN: usize = 128;
 const MAX_HAYSTACK: usize = 1 << 16;
-const MAX_SCANNED: usize = 1 << 24;
+const MAX_SCANNED: usize = 1 << 20;
 const SIZE_LIMIT: usize = 1 << 19;
 const DFA_SIZE_LIMIT: usize = 1 << 21;
 
