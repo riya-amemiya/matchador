@@ -13,8 +13,8 @@
   AddressSanitizer. `cflite_pr.yml` runs for 600 seconds on a pull request that
   changes `src/`, `fuzz/`, `.clusterfuzzlite/`, `Cargo.toml`, `Cargo.lock`, or
   one of the three workflows. `cflite_batch.yml` fuzzes for 3600 seconds every 6
-  hours, and `cflite_cron.yml` prunes the corpus and measures the coverage once
-  a day.
+  hours. `cflite_cron.yml` prunes the corpus and measures the coverage once a
+  day, and the pruning fails when it takes more than 3600 seconds.
 - `bench.yml` runs when the `benchmark` label is put on a pull request, and
   again on every push while the label stays, on macOS arm64, Linux x86-64, and
   Linux with `-C target-cpu=x86-64-v3`. It copies `benches/speed.rs` of the head
