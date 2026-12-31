@@ -5,6 +5,19 @@
   `test (macos-arm64)` build the crate and run its tests with stable Rust, the
   second one with `-C target-cpu=x86-64-v3`. `lint` runs rustfmt and clippy on
   the crate and on the fuzz workspace with nightly Rust.
+- `semver.yml` runs on a pull request that changes `src/`, `Cargo.toml`, or the
+  workflow itself, and again when the title or the body is edited. Its job
+  `semver` compares the public API of the crate with that of the base commit
+  through cargo-semver-checks, and fails on a breaking change. A pull request
+  that breaks the API on purpose has `!` before the colon of its title, such as
+  `feat!: ...`, and the job then passes and lists the break in its log. The tool
+  does not compare the types of parameters and of return values. `.mergify.yml`
+  holds a pull request back while the job runs and when it fails, and not when
+  the job does not run. The job is skipped on the pull requests that Mergify
+  opens for the queue. Dependabot does not update the versions in the workflow.
+  Update the version and the checksum of cargo-semver-checks together with the
+  version of Rust, because a release of the tool reads the rustdoc output of
+  certain versions of Rust only.
 - `codeql.yml` runs CodeQL on the Rust sources and the workflow files, for pull
   requests to `main` and pushes to `main`. Its jobs are `Analyze (actions)` and
   `Analyze (rust)`.
