@@ -17,7 +17,6 @@ target compare with. No file of the crate has `unsafe`.
 | `parse.rs`     | The parser from a pattern to the `Hir`                                        |
 | `hir.rs`       | The `Hir` and the assertions `Look`                                           |
 | `unicode.rs`   | `\p{...}`, `\d`, `\s`, `\w`, and case folding                                  |
-| `tables.rs`    | The Unicode data that `runicode` does not hold                                |
 | `utf8.rs`      | Sequences of byte ranges for ranges of code points                            |
 | `nfa.rs`       | The forward and the reverse NFA                                               |
 | `dfa.rs`       | The lazy DFA                                                                  |
@@ -478,27 +477,25 @@ without a key is tried as a general category, a script, and a binary
 property, in that order. The keys `gc`, `sc`, `scx`, `age`, `gcb`, `sb`, and
 `wb` select one property.
 
-| Source                       | Properties                                                                                   |
-| ---------------------------- | -------------------------------------------------------------------------------------------- |
-| `runicode::property_ranges`  | General categories, scripts, script extensions, and most binary properties                  |
-| `tables.rs`                  | `Age`, `Grapheme_Cluster_Break`, `Sentence_Break`, `Word_Break`, and ten binary properties  |
-| `unicode.rs`                 | `any`, `assigned`, `ascii`, and 42 long category names that `GENERAL_CATEGORY_ALIASES` maps to short ones |
+`runicode::lookup_property_value` finds the property of a key and a value,
+`runicode::lookup_binary_property` finds a binary property by its name, and
+`runicode::property_ranges` returns the code points of both. `unicode.rs` adds
+the names `any`, `assigned`, and `ascii`, which stand beside the general
+categories.
 
 `script_extensions` keeps, for `Common` and `Inherited`, only the code
 points whose extension list is empty or names that script. `\d` is `Nd`,
 `\s` is `White_Space`, and `\w` is the union of `Alphabetic`, the marks,
 `Nd`, `Pc`, and `Join_Control`. Each of the three is built once in a
 `OnceLock`. Case folding calls `CharSet::case_closure` with Unicode folding
-on, no ASCII restriction, and no Turkish casing. `tables.rs` keeps its own
-`Bidi_Mirrored`, which `binary` reads before `runicode`, because `runicode`
-defines it by the characters that have a mirrored glyph, as PCRE2 does. The
+on, no ASCII restriction, and no Turkish casing. The
 [architecture of `runicode`](https://github.com/riya-amemiya/runicode/blob/main/docs/architecture.md)
 describes its tables.
 
-`tables.rs` and `runicode` both hold Unicode 17.0.0 data, so a move to a
-`runicode` with a new Unicode version updates `tables.rs` in the same change.
-`age_names_the_code_points_that_unicode_17_added` in `tests.rs` pins the
-4803 code points of `age=17.0`.
+`runicode` holds all of the Unicode data, of Unicode 18.0.0, so a move to a new
+version of Unicode is a move to a new version of `runicode`.
+`age_names_the_code_points_that_unicode_18_added` in `tests.rs` pins the
+13007 code points that `age=18.0` adds to `age=17.0`.
 
 ## Leftmost-first semantics
 
@@ -557,8 +554,8 @@ lengths at which a prefilter changes its way. `check_set` does the same for
 `RegexSet`, also with a DFA size limit of 0, which makes the DFA give up.
 
 The Unicode tests compare the properties with the `regex` crate on the code
-points of `\p{age=16.0}`, and pin the 4803 code points that
-`\p{age=17.0}` adds. Further tests pin which prefilter a pattern gets, which
+points of `\p{age=16.0}`, and pin the 13007 code points that
+`\p{age=18.0}` adds. Further tests pin which prefilter a pattern gets, which
 patterns take a split, the quota of each dense search, how a thread keeps its
 caches, and that the matches stay the same when small DFA size limits reset
 the cache while `Dfa::after` steps over a literal.
