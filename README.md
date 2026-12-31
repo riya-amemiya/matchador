@@ -20,9 +20,12 @@ fn main() -> Result<(), Error> {
     let found: Vec<&[u8]> = re.find_iter(log).map(|m| m.as_bytes()).collect();
     assert_eq!(found, [&b"flag{h3ll0}"[..], b"flag{w0rld}"]);
 
-    let mut groups = re.capture_locations();
-    re.captures_read(&mut groups, log);
-    assert_eq!(groups.get(2), Some((14, 19)));
+    let caps = re.captures(log).unwrap();
+    assert_eq!(&caps["value"], b"h3ll0");
+    let hidden = re.replace_all(log, b"$key{...}");
+    assert_eq!(hidden, &b"user=ctf\nflag{...} flag{...}\n"[..]);
+    let words: Vec<&[u8]> = Regex::new(r"\s+")?.split(b"a b  c").collect();
+    assert_eq!(words, [b"a", b"b", b"c"]);
 
     let re = RegexBuilder::new("^FLAG")
         .case_insensitive(true)
@@ -41,22 +44,25 @@ fn main() -> Result<(), Error> {
 
 | Item | Contents |
 | --- | --- |
-| `Regex` | A compiled pattern with `is_match`, `find`, `find_iter`, `shortest_match`, `captures_read`, the names of its groups, and `_at` forms that start at an offset and still see the bytes before it |
+| `Regex` | A compiled pattern with `is_match`, `find`, `find_iter`, `shortest_match`, `captures`, `captures_iter`, `captures_read`, `split`, `splitn`, `replace`, `replace_all`, `replacen`, the names of its groups, and `_at` forms that start at an offset and still see the bytes before it |
 | `RegexBuilder` | The flags `i`, `m`, `s`, `U`, `u`, `x`, and `R`, octal escapes, the line terminator, and the limits of the nesting, the compiled size, and the memory of a lazy DFA |
 | `Match`, `Matches` | A match with its offsets and bytes, and the iterator of `find_iter` |
+| `Captures`, `CaptureMatches`, `SubCaptureMatches` | The groups of one match by number or name, the iterator of `captures_iter`, and the iterator over the groups |
 | `CaptureLocations` | The offsets of the groups of one match, which `captures_read` fills and a caller can use again |
+| `Split`, `SplitN` | The iterators of `split` and `splitn` |
+| `Replacer`, `NoExpand`, `ReplacerRef` | What `replace` writes for a match: a template with `$1` and `$name`, a closure, or bytes as they are, and a replacer by reference |
 | `RegexSet`, `RegexSetBuilder` | Several patterns searched in one scan |
 | `SetMatches`, `SetMatchesIter` | The indexes of the patterns that match, in ascending order |
 | `Error` | A syntax error, whose message shows the place in the pattern, or a pattern over the size limit |
 | `escape` | A text with the characters escaped that have a meaning in a pattern |
 
-One search runs in time linear in the haystack. It uses lazy DFAs and, for capture groups and for the searches that a DFA gives up, a PikeVM. Literals in a pattern let it skip the parts of the haystack where no match can start. Backreferences and look-around are not supported. [docs/architecture.md](https://github.com/riya-amemiya/matchador/blob/main/docs/architecture.md) explains how the engine works.
+One search runs in time linear in the haystack. It uses lazy DFAs, a table that finds the capture groups inside the span of a match, and a PikeVM for the searches that either of them gives up. Literals in a pattern let it skip the parts of the haystack where no match can start. Backreferences and look-around are not supported. [docs/architecture.md](https://github.com/riya-amemiya/matchador/blob/main/docs/architecture.md) explains how the engine works.
 
 `\p{...}` takes the names and the properties of the `regex` crate. The tables hold Unicode 17.0.0, so a class such as `\w` can hold characters that a `regex` with Unicode 16.0.0 does not know.
 
 ## Tests
 
-`cargo test` compares the matches, the counts, and the capture groups with those of the `regex` crate, on fixed patterns and on patterns and haystacks from a generator with a fixed seed.
+`cargo test` compares the matches, the counts, the capture groups, the splits, and the replacements with those of the `regex` crate, on fixed patterns and on patterns and haystacks from a generator with a fixed seed.
 
 ## Benchmark
 

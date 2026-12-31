@@ -1,14 +1,15 @@
 # Architecture
 
-`matchador` takes the syntax of the `regex` crate, searches byte
-slices, and returns the same leftmost-first matches. The crate root exports
-`Regex`, `RegexBuilder`, `Match`, `Matches`, `CaptureLocations`, `RegexSet`,
-`RegexSetBuilder`, `SetMatches`, `SetMatchesIter`, `Error`, and `escape`. It
-reads its Unicode data from
+`matchador` takes the syntax of the `regex` crate, searches byte slices, and
+returns the same leftmost-first matches. The crate root exports `Regex`,
+`RegexBuilder`, `Match`, `Matches`, `CaptureLocations`, `Captures`,
+`CaptureMatches`, `SubCaptureMatches`, `Split`, `SplitN`, `Replacer`,
+`ReplacerRef`, `NoExpand`, `RegexSet`, `RegexSetBuilder`, `SetMatches`,
+`SetMatchesIter`, `Error`, and `escape`. It reads its Unicode data from
 [`runicode`](https://crates.io/crates/runicode) and searches bytes and
-substrings with [`haymdall`](https://crates.io/crates/haymdall).
-The `regex` crate is only a dev-dependency, which the tests, the benchmark,
-and the fuzz target compare with. No file of the crate has `unsafe`.
+substrings with [`haymdall`](https://crates.io/crates/haymdall). The `regex`
+crate is only a dev-dependency, which the tests, the benchmark, and the fuzz
+target compare with. No file of the crate has `unsafe`.
 
 | File           | Contents                                                                      |
 | -------------- | ----------------------------------------------------------------------------- |
@@ -20,11 +21,14 @@ and the fuzz target compare with. No file of the crate has `unsafe`.
 | `utf8.rs`      | Sequences of byte ranges for ranges of code points                            |
 | `nfa.rs`       | The forward and the reverse NFA                                               |
 | `dfa.rs`       | The lazy DFA                                                                  |
-| `pike.rs`      | The PikeVM, which also finds the capture groups                               |
+| `backtrack.rs` | The search for the capture groups of a match whose span is known              |
+| `pike.rs`      | The PikeVM, which takes over from the DFAs and from `backtrack.rs`            |
 | `sparse.rs`    | `SparseSet`, a set of NFA states that keeps their order                       |
 | `prefilter.rs` | The literals that a match starts with, and the searches for them              |
 | `columns.rs`   | The search for byte pairs at two offsets                                      |
 | `split.rs`     | The search for a literal inside a match                                       |
+| `captures.rs`  | `Captures` and the iterators over the groups                                  |
+| `replace.rs`   | `Replacer` and the templates of a replacement                                 |
 | `set.rs`       | `RegexSet`                                                                    |
 | `tests.rs`     | The unit tests                                                                |
 
@@ -297,9 +301,55 @@ the UTF-8 character on each side of the position and ask
 position, `\b{end-half}` needs one after it, and `\b`, `\<`, and `\>` count
 the invalid sequence as a non-word character.
 
-`Regex::captures_read_at` finds the span of the match with the DFAs first,
-and then runs the PikeVM anchored on that span alone. When the PikeVM does
-not end at the same place, the locations hold only group 0.
+A search that needs the groups finds the span of the match with the DFAs
+first, and then `Inner::groups` looks for the groups in that span alone. A
+pattern without groups needs nothing more. For the others,
+`backtrack::Cache::search` follows the paths of the forward NFA in priority
+order, and the first path that reaches the match at the end of the span is
+the one that the PikeVM would keep.
+
+```mermaid
+flowchart TD
+    span["Span from the DFAs"] --> entry["Entry for the row and the next byte"]
+    entry -- one path --> step["Write its slots, go to the next row"]
+    entry -- several paths --> open["Take the first, stack the others"]
+    entry -- no path --> back["Take the last path from the stack"]
+    step --> entry
+    open --> entry
+    back --> entry
+    step -- end of the span --> done["Groups"]
+    entry -- table full or span too long --> pike["PikeVM"]
+```
+
+The steps stand in a `Table` that the searches fill as they go. A row is an
+NFA state that a byte leads to, and a column is a byte class or the end of the
+span. `Closure::fill` finds the paths from the state over one byte and writes
+the entry: the next row alone when one path takes the byte and writes no slot,
+the next row with the assertions and the slots of the path, or a list of
+paths. Most patterns leave one path for most bytes, so the search takes one
+table lookup for each byte and keeps nothing to come back to.
+
+From the first entry with several paths on, `Marks` holds one bit for each row
+at each position. A path that reaches a marked row stops there, because the
+path that marked it had priority and failed, so the time stays linear in the
+span. Two paths of one entry can reach the same NFA state when the first
+passes an assertion that the second does not, and then both are in the list.
+
+The table is cleared when it holds more than `MAX_TABLE` entries, and a search
+that fills an empty table by itself turns it off for its cache. The PikeVM,
+anchored on the span, finds the groups then, and also when the marks would
+take more than `MAX_VISITED` words. When neither ends at the end of the span,
+only group 0 is set.
+
+## Captures, splits, and replacements
+
+`Captures` owns the slots of one match and shares the names of the groups with
+its regex, so it does not borrow the regex. `captures_iter`, `split`, `splitn`,
+`replace`, `replace_all`, and `replacen` run on `Matches`, and their matches
+are those of `find_iter`. `replacen` asks `Replacer::no_expansion` first, and a
+replacement that refers to no group is copied without a search for the groups.
+Otherwise one `Captures` is filled again for each match. The haystack is
+returned as it is when nothing matches.
 
 ## Literals and prefilters
 
@@ -407,17 +457,17 @@ size limit, and searches with those for the patterns not yet marked.
 
 ## Caches and threads
 
-The DFA caches, the PikeVM cache, the slots, and the prefilter memo of one
-search form one `Cache`, boxed so that moving it moves one pointer. Each
-thread keeps the caches of up to `SLOTS`, 8, regexes in a thread-local
-`Slots`, keyed by the address of the shared `Inner`, and a weak reference
-keeps that address from passing to another regex while the slot holds it.
-The slot of a dropped regex goes to the next regex that needs one. A cache
-that finds no slot goes to the `Mutex<Vec<Cache>>` pool of its regex. A
-search call borrows the cache where the slot holds it, and a match iterator
-takes the cache out until it is dropped, so a search inside its loop does
-not reset what the prefilter remembers of the haystack. `RegexSet` keeps
-its caches the same way in a slot table of its own.
+The DFA caches, the PikeVM cache, the table for the groups, the slots, and the
+prefilter memo of one search form one `Cache`, boxed so that moving it moves
+one pointer. Each thread keeps the caches of up to `SLOTS`, 8, regexes in a
+thread-local `Slots`, keyed by the address of the shared `Inner`, and a weak
+reference keeps that address from passing to another regex while the slot holds
+it. The slot of a dropped regex goes to the next regex that needs one. A cache
+that finds no slot goes to the `Mutex<Vec<Cache>>` pool of its regex. A search
+call borrows the cache where the slot holds it, and a match iterator takes the
+cache out until it is dropped, so a search inside its loop does not reset what
+the prefilter remembers of the haystack. `RegexSet` keeps its caches the same
+way in a slot table of its own.
 
 ## Unicode classes
 
@@ -474,6 +524,9 @@ check every one of these rules against it.
 | `size_limit`           | 10 MiB          | `RegexBuilder::new` in `lib.rs`       | Size of each NFA, `Error::CompiledTooBig` past it       |
 | `dfa_size_limit`       | 2 MiB           | `RegexBuilder::new` in `lib.rs`       | Memory of each lazy DFA cache before it is reset        |
 | `CLEAR_LIMIT`          | 16              | `dfa.rs`                              | Cache resets in one scan before the PikeVM takes over  |
+| `MAX_TABLE`            | 65536           | `backtrack.rs`                        | Entries of the table for the groups before it is cleared |
+| `MAX_VISITED`          | 32768           | `backtrack.rs`                        | Words of 64 marks before the PikeVM finds the groups    |
+| `MAX_GUARDED`          | 256             | `backtrack.rs`                        | Paths of one entry that pass an assertion before the PikeVM takes over |
 | `BUDGET`               | 1024 bytes      | `lib.rs`                              | Bytes of anchored scans past twice the rest of the haystack |
 | `SLOTS`                | 8               | `lib.rs`                              | Caches that one thread keeps without the pool           |
 | Hex escape digits      | 8               | `Parser::hex` in `parse.rs`           | Digits of a `\x{...}` escape                            |
@@ -490,7 +543,9 @@ check every one of these rules against it.
 `check` builds a pattern with this crate and with `regex::bytes::Regex`, and
 requires that both refuse it or that both agree on every haystack: the spans
 of `find_iter`, `is_match`, the count of the matches, the span of
-`captures_read`, every capture group, and the names of the groups.
+`captures_read`, every capture group, the names of the groups, the groups of
+`captures_iter`, the parts of `split`, and the output of `replace_all` with a
+template of every group.
 `matches_agree_with_the_regex_crate`
 runs a fixed list of patterns over fixed haystacks with invalid UTF-8,
 case-folding characters, and line endings. Other tests generate thousands of
@@ -529,8 +584,10 @@ from `0x80` up in the haystack stands for a character outside ASCII or for
 invalid UTF-8.
 
 The target compares whether the pattern is accepted, the names of its groups,
-the spans of `find_iter`, the count, `is_match`, `is_match_at`,
-`shortest_match_at`, `find_at`, and the groups of `captures_read_at`. With
+the number of groups in every match, the spans of `find_iter`, the count,
+`is_match`, `is_match_at`, `shortest_match_at`, `find_at`, the groups of
+`captures_read_at`, the parts of `split`, and, for a haystack of at most 4 KiB,
+the output of `replacen` with a template of every group. With
 more than one pattern it also compares `is_match` and `matches` of a
 `RegexSet`. A pattern with `\p` or `\P` that only this crate accepts is no
 difference, because `regex` holds the properties of Unicode 16.0.0.

@@ -60,10 +60,12 @@
 //! scan. Otherwise the unanchored forward DFA finds where the match ends and
 //! the reverse DFA, run back from there, finds where it starts, and the same
 //! literal lets the forward DFA jump to the next place where a match can
-//! start. A `PikeVM`
-//! resolves capture groups and takes over when a DFA gives up, which happens
+//! start. A `PikeVM` takes over when a DFA gives up, which happens
 //! when its cache fills too often or when a Unicode word boundary meets a
-//! non-ASCII byte.
+//! non-ASCII byte. Capture groups are resolved in the span of the match
+//! alone, by a table that takes one step for each byte while one path of the
+//! pattern is open and tries the paths in order where several are, and by the
+//! `PikeVM` when that table or the span is too large.
 //!
 //! The DFAs and the prefilter work on a search cache, of which a thread
 //! keeps one for each of the regexes that it used last. A search call that
@@ -84,6 +86,8 @@
 //! and `tables.rs` holds `Age`, `Grapheme_Cluster_Break`, `Sentence_Break`,
 //! `Word_Break`, and the binary properties that runicode lacks.
 
+mod backtrack;
+mod captures;
 mod columns;
 mod dfa;
 mod hir;
@@ -91,6 +95,7 @@ mod nfa;
 mod parse;
 mod pike;
 mod prefilter;
+mod replace;
 mod set;
 mod sparse;
 mod split;
@@ -100,6 +105,7 @@ mod tests;
 mod unicode;
 mod utf8;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt;
 use std::ops::{Deref, DerefMut, Range};
@@ -113,6 +119,8 @@ use hir::{Hir, Look};
 use parse::{Flags, Options};
 use prefilter::Prefilter;
 
+pub use captures::{CaptureMatches, Captures, SubCaptureMatches};
+pub use replace::{NoExpand, Replacer, ReplacerRef};
 pub use set::{RegexSet, RegexSetBuilder, SetMatches, SetMatchesIter};
 
 /// An error from building a [`Regex`].
@@ -308,7 +316,8 @@ impl CaptureLocations {
     /// The span of group `i`, if it took part in the match.
     #[must_use]
     pub fn get(&self, i: usize) -> Option<(usize, usize)> {
-        match (self.0.get(i * 2)?, self.0.get(i * 2 + 1)?) {
+        let at = i.checked_mul(2)?;
+        match (self.0.get(at)?, self.0.get(at + 1)?) {
             (Some(s), Some(e)) => Some((*s, *e)),
             _ => None,
         }
@@ -333,6 +342,7 @@ struct Parts {
     afwd: dfa::Cache,
     rev: dfa::Cache,
     pike: pike::Cache,
+    backtrack: Option<backtrack::Cache>,
     slots: Vec<Option<usize>>,
     memo: prefilter::Memo,
 }
@@ -359,7 +369,8 @@ const BUDGET: usize = 1024;
 
 struct Inner {
     pattern: String,
-    names: Vec<Option<String>>,
+    names: Arc<[Option<String>]>,
+    static_len: Option<usize>,
     nfa: nfa::Nfa,
     rnfa: nfa::Nfa,
     fwd: dfa::Dfa,
@@ -553,6 +564,7 @@ impl Inner {
             afwd: self.afwd.cache(&self.nfa),
             rev: self.rev.cache(&self.rnfa),
             pike: pike::Cache::new(&self.nfa),
+            backtrack: None,
             slots: vec![None; self.nfa.slots],
             memo: self
                 .prefilter
@@ -976,21 +988,32 @@ impl Inner {
     ) -> Option<(usize, usize)> {
         out.fill(None);
         let (start, end) = self.find(guard, hay, at)?;
+        self.groups(guard, Match { hay, start, end }, out);
+        Some((start, end))
+    }
+
+    /// Writes the span of every group of the match `found` to `out`.
+    fn groups(&self, guard: &mut Guard<'_>, found: Match<'_>, out: &mut [Option<usize>]) {
         let input = pike::Search {
-            hay,
-            at: start,
-            end,
+            hay: found.hay,
+            at: found.start,
+            end: found.end,
             anchored: true,
             earliest: false,
         };
-        if !guard.with(|cache| pike::search(&self.nfa, &mut cache.pike, &input, out))
-            || out.get(1) != Some(&Some(end))
-        {
+        let resolved = self.names.len() > 1
+            && guard.with(|cache| {
+                cache
+                    .backtrack
+                    .get_or_insert_with(|| backtrack::Cache::new(&self.nfa))
+                    .search(&self.nfa, &input, out)
+                    || pike::search(&self.nfa, &mut cache.pike, &input, out)
+            });
+        if !resolved || out.get(1) != Some(&Some(found.end)) {
             out.fill(None);
-            out[0] = Some(start);
-            out[1] = Some(end);
+            out[0] = Some(found.start);
+            out[1] = Some(found.end);
         }
-        Some((start, end))
     }
 }
 
@@ -1043,7 +1066,8 @@ impl Regex {
         Ok(Regex {
             inner: Arc::new(Inner {
                 pattern: pattern.to_string(),
-                names: parsed.names,
+                names: parsed.names.into(),
+                static_len: parsed.hir.static_captures().map(|groups| groups + 1),
                 nfa,
                 rnfa,
                 fwd,
@@ -1164,6 +1188,114 @@ impl Regex {
     ) -> Option<Match<'h>> {
         self.captures_read_at(locs, hay, 0)
     }
+
+    /// The number of groups that take part in every match, the whole match
+    /// included, or `None` when it depends on the match.
+    #[must_use]
+    pub fn static_captures_len(&self) -> Option<usize> {
+        self.inner.static_len
+    }
+
+    /// The groups of the leftmost-first match in `hay`.
+    #[must_use]
+    pub fn captures<'h>(&self, hay: &'h [u8]) -> Option<Captures<'h>> {
+        self.captures_at(hay, 0)
+    }
+
+    /// Like [`Regex::captures`], for the match that [`Regex::find_at`] finds.
+    #[must_use]
+    pub fn captures_at<'h>(&self, hay: &'h [u8], at: usize) -> Option<Captures<'h>> {
+        let mut guard = self.guard();
+        let (start, end) = self.inner.find(&mut guard, hay, at)?;
+        Some(Captures::of(&mut guard, Match { hay, start, end }))
+    }
+
+    /// The groups of every match that [`Regex::find_iter`] finds in `hay`.
+    #[must_use]
+    pub fn captures_iter<'r, 'h>(&'r self, hay: &'h [u8]) -> CaptureMatches<'r, 'h> {
+        CaptureMatches(self.find_iter(hay))
+    }
+
+    /// The parts of `hay` before, between, and after the matches, of which
+    /// there is one more than there are matches. A part is empty where two
+    /// matches touch and where a match touches an end of `hay`.
+    #[must_use]
+    pub fn split<'r, 'h>(&'r self, hay: &'h [u8]) -> Split<'r, 'h> {
+        Split {
+            matches: self.find_iter(hay),
+            last: 0,
+        }
+    }
+
+    /// Like [`Regex::split`], with at most `limit` parts, the last of which
+    /// is the rest of `hay` with the matches in it.
+    #[must_use]
+    pub fn splitn<'r, 'h>(&'r self, hay: &'h [u8], limit: usize) -> SplitN<'r, 'h> {
+        SplitN {
+            parts: self.split(hay),
+            limit,
+        }
+    }
+
+    /// `hay` with the leftmost-first match replaced by what `rep` writes for
+    /// it, or `hay` itself when there is no match.
+    #[must_use]
+    pub fn replace<'h, R: Replacer>(&self, hay: &'h [u8], rep: R) -> Cow<'h, [u8]> {
+        self.replacen(hay, 1, rep)
+    }
+
+    /// Like [`Regex::replace`], for every match that [`Regex::find_iter`]
+    /// finds.
+    #[must_use]
+    pub fn replace_all<'h, R: Replacer>(&self, hay: &'h [u8], rep: R) -> Cow<'h, [u8]> {
+        self.replacen(hay, 0, rep)
+    }
+
+    /// Like [`Regex::replace_all`], for the first `limit` matches, or for
+    /// every match when `limit` is 0.
+    #[must_use]
+    pub fn replacen<'h, R: Replacer>(
+        &self,
+        hay: &'h [u8],
+        limit: usize,
+        mut rep: R,
+    ) -> Cow<'h, [u8]> {
+        if let Some(text) = rep.no_expansion() {
+            return self.splice(hay, limit, |_, _, dst| dst.extend_from_slice(&text));
+        }
+        let mut caps = None;
+        self.splice(hay, limit, |guard, found, dst| {
+            let caps = caps.get_or_insert_with(|| Captures::empty(guard.inner, hay));
+            guard.inner.groups(guard, found, &mut caps.locs.0);
+            rep.replace_append(caps, dst);
+        })
+    }
+
+    /// [`Regex::replacen`] with `write` for what replaces a match.
+    fn splice<'h>(
+        &self,
+        hay: &'h [u8],
+        limit: usize,
+        mut write: impl FnMut(&mut Guard<'_>, Match<'h>, &mut Vec<u8>),
+    ) -> Cow<'h, [u8]> {
+        let mut matches = self.find_iter(hay);
+        let mut next = matches.next();
+        if next.is_none() {
+            return Cow::Borrowed(hay);
+        }
+        let mut out = Vec::with_capacity(hay.len());
+        let mut last = 0;
+        let mut done = 0;
+        while let Some(found) = next {
+            out.extend_from_slice(&hay[last..found.start]);
+            write(&mut matches.guard, found, &mut out);
+            last = found.end;
+            done += 1;
+            next = if done == limit { None } else { matches.next() };
+        }
+        out.extend_from_slice(&hay[last..]);
+        Cow::Owned(out)
+    }
 }
 
 /// The iterator of [`Regex::find_iter`].
@@ -1218,6 +1350,49 @@ impl<'h> Iterator for Matches<'_, 'h> {
             self.at = end;
         }
         count
+    }
+}
+
+/// The iterator of [`Regex::split`].
+pub struct Split<'r, 'h> {
+    matches: Matches<'r, 'h>,
+    last: usize,
+}
+
+impl<'h> Iterator for Split<'_, 'h> {
+    type Item = &'h [u8];
+
+    fn next(&mut self) -> Option<&'h [u8]> {
+        let hay = self.matches.hay;
+        let start = self.last;
+        if let Some(found) = self.matches.next() {
+            self.last = found.end;
+            return Some(&hay[start..found.start]);
+        }
+        self.last = hay.len() + 1;
+        hay.get(start..)
+    }
+}
+
+/// The iterator of [`Regex::splitn`].
+pub struct SplitN<'r, 'h> {
+    parts: Split<'r, 'h>,
+    limit: usize,
+}
+
+impl<'h> Iterator for SplitN<'_, 'h> {
+    type Item = &'h [u8];
+
+    fn next(&mut self) -> Option<&'h [u8]> {
+        self.limit = self.limit.checked_sub(1)?;
+        if self.limit > 0 {
+            return self.parts.next();
+        }
+        self.parts.matches.hay.get(self.parts.last..)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.limit))
     }
 }
 

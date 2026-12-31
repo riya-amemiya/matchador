@@ -94,7 +94,7 @@ fn word_after(hay: &[u8], at: usize) -> Result<bool, ()> {
     }
 }
 
-fn holds(look: Look, hay: &[u8], at: usize, term: u8) -> bool {
+pub(crate) fn holds(look: Look, hay: &[u8], at: usize, term: u8) -> bool {
     if !look.is_unicode_word() {
         let prev = if at == 0 {
             Kind::EDGE

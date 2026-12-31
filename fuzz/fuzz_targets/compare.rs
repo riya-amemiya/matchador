@@ -27,6 +27,7 @@ const REPEATS: [usize; 16] = [0, 1, 1, 1, 1, 1, 1, 1, 2, 4, 8, 16, 64, 256, 4096
 const MAX_PATTERN: usize = 128;
 const MAX_HAYSTACK: usize = 1 << 16;
 const MAX_SCANNED: usize = 1 << 20;
+const MAX_REPLACED: usize = 1 << 12;
 const SIZE_LIMIT: usize = 1 << 19;
 const DFA_SIZE_LIMIT: usize = 1 << 21;
 
@@ -145,6 +146,22 @@ fn compare(options: &Options, pattern: &str, hay: &[u8]) -> bool {
             "count of {pattern:?}"
         );
     }
+    assert!(
+        ours.split(hay)
+            .take(limit)
+            .eq(theirs.split(hay).take(limit)),
+        "split of {pattern:?}"
+    );
+    if hay.len() <= MAX_REPLACED {
+        let template: Vec<u8> = (0..theirs.captures_len())
+            .flat_map(|group| format!("<${group}>").into_bytes())
+            .collect();
+        assert_eq!(
+            ours.replacen(hay, limit, &template),
+            theirs.replacen(hay, limit, &template),
+            "replacen {limit} of {pattern:?}"
+        );
+    }
 
     let from = hay.len() / 4 * usize::from(options.lead >> 6);
     assert_eq!(
@@ -171,6 +188,11 @@ fn compare(options: &Options, pattern: &str, hay: &[u8]) -> bool {
     assert!(
         ours.capture_names().eq(theirs.capture_names()),
         "names of {pattern:?}"
+    );
+    assert_eq!(
+        ours.static_captures_len(),
+        theirs.static_captures_len(),
+        "static_captures_len of {pattern:?}"
     );
     let mut groups = ours.capture_locations();
     let mut expected = theirs.capture_locations();
