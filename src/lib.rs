@@ -79,10 +79,7 @@
 //! prefilter remembers of the haystack.
 //!
 //! `\p{...}` takes the properties and the names that the `regex` crate takes,
-//! with the data of Unicode 17.0.0. General categories, scripts, script
-//! extensions, and most binary properties come from the tables of runicode,
-//! and `tables.rs` holds `Age`, `Grapheme_Cluster_Break`, `Sentence_Break`,
-//! `Word_Break`, and the binary properties that runicode lacks.
+//! with the data of Unicode 18.0.0, which comes from the tables of runicode.
 
 mod columns;
 mod dfa;
@@ -94,7 +91,6 @@ mod prefilter;
 mod set;
 mod sparse;
 mod split;
-mod tables;
 #[cfg(test)]
 mod tests;
 mod unicode;

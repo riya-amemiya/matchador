@@ -2287,6 +2287,8 @@ fn unicode_property_names_are_rejected_as_by_the_regex_crate() {
         "scx=Lu",
         "gc=Greek",
         "Other_Lowercas",
+        "InCB",
+        "L&",
     ] {
         let pattern = format!(r"\p{{{name}}}");
         assert!(
@@ -2301,21 +2303,21 @@ fn unicode_property_names_are_rejected_as_by_the_regex_crate() {
 }
 
 #[test]
-fn age_names_the_code_points_that_unicode_17_added() {
-    let old = Regex::new(r"\p{age=16.0}").unwrap();
-    let new = Regex::new(r"\p{age=17.0}").unwrap();
-    assert!(old.is_match("\u{20c0}".as_bytes()));
-    assert!(new.is_match("\u{20c0}".as_bytes()));
-    assert!(!old.is_match("\u{20c1}".as_bytes()));
+fn age_names_the_code_points_that_unicode_18_added() {
+    let old = Regex::new(r"\p{age=17.0}").unwrap();
+    let new = Regex::new(r"\p{age=18.0}").unwrap();
+    assert!(old.is_match("\u{20c1}".as_bytes()));
     assert!(new.is_match("\u{20c1}".as_bytes()));
     assert!(!old.is_match("\u{20c2}".as_bytes()));
-    assert!(!new.is_match("\u{20c2}".as_bytes()));
+    assert!(new.is_match("\u{20c2}".as_bytes()));
+    assert!(!old.is_match("\u{20c5}".as_bytes()));
+    assert!(!new.is_match("\u{20c5}".as_bytes()));
     let all: String = (0..=0x10_ffff).filter_map(char::from_u32).collect();
     assert_eq!(
-        Regex::new(r"[\p{age=17.0}&&\P{age=16.0}]")
+        Regex::new(r"[\p{age=18.0}&&\P{age=17.0}]")
             .unwrap()
             .find_iter(all.as_bytes())
             .count(),
-        4803
+        13007
     );
 }

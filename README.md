@@ -1,6 +1,6 @@
 # matchador
 
-Regular expression engine for byte haystacks. It takes the syntax of the [`regex`](https://crates.io/crates/regex) crate and returns the same leftmost-first matches, with the character data of Unicode 17.0.0. The crate has no `unsafe`, and its two dependencies are [`haymdall`](https://crates.io/crates/haymdall), which searches bytes and substrings, and [`runicode`](https://crates.io/crates/runicode), which holds the Unicode data.
+Regular expression engine for byte haystacks. It takes the syntax of the [`regex`](https://crates.io/crates/regex) crate and returns the same leftmost-first matches, with the character data of Unicode 18.0.0. The crate has no `unsafe`, and its two dependencies are [`haymdall`](https://crates.io/crates/haymdall), which searches bytes and substrings, and [`runicode`](https://crates.io/crates/runicode), which holds the Unicode data.
 
 ## Installation
 
@@ -52,7 +52,7 @@ fn main() -> Result<(), Error> {
 
 One search runs in time linear in the haystack. It uses lazy DFAs and, for capture groups and for the searches that a DFA gives up, a PikeVM. Literals in a pattern let it skip the parts of the haystack where no match can start. Backreferences and look-around are not supported. [docs/architecture.md](https://github.com/riya-amemiya/matchador/blob/main/docs/architecture.md) explains how the engine works.
 
-`\p{...}` takes the names and the properties of the `regex` crate. The tables hold Unicode 17.0.0, so a class such as `\w` can hold characters that a `regex` with Unicode 16.0.0 does not know.
+`\p{...}` takes the names and the properties of the `regex` crate. The tables hold Unicode 18.0.0, so a class such as `\w` can hold characters that a `regex` with Unicode 16.0.0 does not know.
 
 ## Tests
 
@@ -77,4 +77,4 @@ The target builds a pattern and a haystack from the input, searches with this cr
 
 ## License
 
-The code is under the [MIT license](LICENSE). The tables in `src/tables.rs` are made from Unicode data files, which are under the [Unicode License v3](LICENSE-UNICODE).
+[MIT](LICENSE)
