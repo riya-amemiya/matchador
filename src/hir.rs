@@ -209,6 +209,28 @@ impl Hir {
         }
     }
 
+    /// The number of groups that take part in every match, if it is the same
+    /// for all of them.
+    pub(crate) fn static_captures(&self) -> Option<usize> {
+        match self {
+            Hir::Empty
+            | Hir::Literal(_)
+            | Hir::Class(_)
+            | Hir::Look(_)
+            | Hir::Repeat { max: Some(0), .. } => Some(0),
+            Hir::Repeat { min, sub, .. } => sub
+                .static_captures()
+                .filter(|&groups| *min > 0 || groups == 0),
+            Hir::Capture { sub, .. } => sub.static_captures().map(|groups| groups + 1),
+            Hir::Concat(items) => items.iter().map(Hir::static_captures).sum(),
+            Hir::Alt(items) => {
+                let (first, rest) = items.split_first()?;
+                let groups = first.static_captures();
+                groups.filter(|_| rest.iter().all(|item| item.static_captures() == groups))
+            }
+        }
+    }
+
     pub(crate) fn captures(&self, kept: &mut [bool]) {
         match self {
             Hir::Capture { index, sub } => {

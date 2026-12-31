@@ -14,6 +14,8 @@ leftmost-first matches, and searches several patterns in one scan with
 | `src/tables.rs` | The Unicode data that `runicode` does not hold |
 | `src/nfa.rs`, `src/utf8.rs` | The compiler from the tree to an NFA over bytes |
 | `src/dfa.rs`, `src/pike.rs`, `src/sparse.rs` | The lazy DFA, the PikeVM, and their sets of states |
+| `src/backtrack.rs` | The search for the groups of a match whose span is known |
+| `src/captures.rs`, `src/replace.rs` | `Captures`, `Replacer`, and the templates of a replacement |
 | `src/prefilter.rs`, `src/columns.rs`, `src/split.rs` | The searches for literals |
 | `src/set.rs` | `RegexSet`, `RegexSetBuilder`, and `SetMatches` |
 | `src/tests.rs` | The unit tests |

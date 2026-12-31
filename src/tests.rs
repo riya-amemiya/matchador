@@ -1,4 +1,6 @@
-use super::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
+use std::borrow::Cow;
+
+use super::{Captures, NoExpand, Regex, RegexBuilder, RegexSet, RegexSetBuilder, Replacer};
 
 fn spans_ours(re: &Regex, hay: &[u8]) -> Vec<(usize, usize)> {
     re.find_iter(hay).map(|m| (m.start(), m.end())).collect()
@@ -17,6 +19,14 @@ fn check(pattern: &str, hays: &[&[u8]]) {
                 o.capture_names().eq(t.capture_names()),
                 "names of {pattern:?}"
             );
+            assert_eq!(
+                o.static_captures_len(),
+                t.static_captures_len(),
+                "static_captures_len of {pattern:?}"
+            );
+            let template: Vec<u8> = (0..t.captures_len())
+                .flat_map(|i| format!("<${i}>").into_bytes())
+                .collect();
             for hay in hays {
                 assert_eq!(
                     spans_ours(o, hay),
@@ -42,6 +52,20 @@ fn check(pattern: &str, hays: &[&[u8]]) {
                 for i in 0..tl.len() {
                     assert_eq!(ol.get(i), tl.get(i), "group {i} of {pattern:?} hay {hay:?}");
                 }
+                assert_eq!(
+                    format!("{:?}", o.captures_iter(hay).collect::<Vec<_>>()),
+                    format!("{:?}", t.captures_iter(hay).collect::<Vec<_>>()),
+                    "captures_iter {pattern:?} hay {hay:?}"
+                );
+                assert!(
+                    o.split(hay).eq(t.split(hay)),
+                    "split {pattern:?} hay {hay:?}"
+                );
+                assert_eq!(
+                    o.replace_all(hay, &template),
+                    t.replace_all(hay, &template),
+                    "replace_all {pattern:?} hay {hay:?}"
+                );
             }
         }
         (Err(_), Err(_)) => {}
@@ -2318,4 +2342,341 @@ fn age_names_the_code_points_that_unicode_17_added() {
             .count(),
         4803
     );
+}
+
+#[test]
+fn splitn_agrees_with_the_regex_crate_at_every_limit() {
+    for pattern in ["a", "a*", r"\s+", "", "$", "xyz"] {
+        let ours = Regex::new(pattern).unwrap();
+        let theirs = regex::bytes::Regex::new(pattern).unwrap();
+        for hay in HAYS {
+            for limit in 0..6 {
+                assert!(
+                    ours.splitn(hay, limit).eq(theirs.splitn(hay, limit)),
+                    "splitn {limit} of {pattern:?} hay {hay:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn replacen_agrees_with_the_regex_crate_at_every_limit() {
+    for pattern in ["a", "a*", r"(\w)(\w)?", "", "$", "xyz"] {
+        let ours = Regex::new(pattern).unwrap();
+        let theirs = regex::bytes::Regex::new(pattern).unwrap();
+        for hay in HAYS {
+            for limit in 0..6 {
+                assert_eq!(
+                    ours.replacen(hay, limit, b"[$2$1]"),
+                    theirs.replacen(hay, limit, b"[$2$1]"),
+                    "replacen {limit} of {pattern:?} hay {hay:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn replace_changes_the_first_match_alone() {
+    let re = Regex::new("a").unwrap();
+    assert_eq!(re.replace(b"banana", b"o"), &b"bonana"[..]);
+}
+
+#[test]
+fn templates_expand_as_in_the_regex_crate() {
+    let pattern = r"(?P<x>\w)(?P<y_1>\d)?(-)?";
+    let ours = Regex::new(pattern).unwrap();
+    let theirs = regex::bytes::Regex::new(pattern).unwrap();
+    let templates: &[&[u8]] = &[
+        b"",
+        b"$",
+        b"$$",
+        b"$$$",
+        b"$$x",
+        b"$0",
+        b"$1$2$3",
+        b"$1a",
+        b"${1}a",
+        b"$x",
+        b"$x-",
+        b"$xy",
+        b"${x}y",
+        b"$y_1",
+        b"$y_",
+        b"${y_1}",
+        b"${",
+        b"${}",
+        b"${x",
+        b"${x}}",
+        b"${ x}",
+        b"${+1}",
+        b"${-1}",
+        b"${01}",
+        b"$01",
+        b"$4",
+        b"$99999999999999999999",
+        b"$-",
+        b"$ 1",
+        b"a$1b$2c",
+        b"$\xff",
+        b"${\xff}",
+        b"${x\xff}",
+        b"\xff$1\xff",
+        "$x\u{e9}".as_bytes(),
+        "${\u{e9}}".as_bytes(),
+    ];
+    for template in templates {
+        for hay in [&b"a1-b2 c-"[..], b"a", b"_\xff7"] {
+            assert_eq!(
+                ours.replace_all(hay, *template),
+                theirs.replace_all(hay, *template),
+                "template {template:?} hay {hay:?}"
+            );
+            let mut found = Vec::new();
+            ours.captures(hay).unwrap().expand(template, &mut found);
+            let mut expected = Vec::new();
+            theirs
+                .captures(hay)
+                .unwrap()
+                .expand(template, &mut expected);
+            assert_eq!(found, expected, "expand {template:?} hay {hay:?}");
+        }
+    }
+}
+
+#[test]
+fn a_group_number_beyond_half_the_range_of_usize_names_no_group() {
+    let re = Regex::new("(a)").unwrap();
+    let half = usize::MAX / 2 + 1;
+    let caps = re.captures(b"a").unwrap();
+    assert!(caps.get(half).is_none());
+    assert!(caps.get(usize::MAX).is_none());
+    assert_eq!(
+        re.replace(b"a", format!("<${half}>").as_bytes()),
+        &b"<>"[..]
+    );
+}
+
+#[test]
+fn a_closure_replaces_each_match_by_what_it_returns() {
+    let re = Regex::new(r"(\w+)@(\w+)").unwrap();
+    let mut seen = 0;
+    let out = re.replace_all(b"a@b c@d", |caps: &Captures<'_>| {
+        seen += 1;
+        [&caps[2], b"$1", &caps[1]].concat()
+    });
+    assert_eq!(out, &b"b$1a d$1c"[..]);
+    assert_eq!(seen, 2);
+}
+
+#[test]
+fn a_closure_can_search_with_the_regex_that_called_it() {
+    let re = Regex::new(r"(\w)(\w)").unwrap();
+    let out = re.replace_all(b"ab cd", |caps: &Captures<'_>| {
+        re.replace_all(b"xy zw", [&caps[1], b"$2"].concat())
+            .into_owned()
+    });
+    assert_eq!(out, &b"ay aw cy cw"[..]);
+}
+
+#[test]
+fn no_expand_writes_the_dollar_signs_as_they_are() {
+    let re = Regex::new("(a)").unwrap();
+    assert_eq!(re.replace_all(b"aba", NoExpand(b"$1$$")), &b"$1$$b$1$$"[..]);
+}
+
+#[test]
+fn a_replacer_by_reference_can_be_used_again() {
+    let re = Regex::new("a").unwrap();
+    let mut count = 0;
+    let mut number = |_: &Captures<'_>| {
+        count += 1;
+        count.to_string()
+    };
+    assert_eq!(re.replace_all(b"aba", number.by_ref()), &b"1b2"[..]);
+    assert_eq!(re.replace_all(b"a", number.by_ref()), &b"3"[..]);
+    let mut text = NoExpand(b"$0");
+    assert_eq!(re.replace_all(b"aba", text.by_ref()), &b"$0b$0"[..]);
+}
+
+#[test]
+fn every_kind_of_byte_string_is_a_template() {
+    let re = Regex::new("(a)").unwrap();
+    let text = b"<$1>";
+    let owned = text.to_vec();
+    let borrowed = Cow::Borrowed(&text[..]);
+    let expected = &b"<a>"[..];
+    assert_eq!(re.replace(b"a", &text[..]), expected);
+    assert_eq!(re.replace(b"a", text), expected);
+    assert_eq!(re.replace(b"a", *text), expected);
+    assert_eq!(re.replace(b"a", &owned), expected);
+    assert_eq!(re.replace(b"a", owned), expected);
+    assert_eq!(re.replace(b"a", &borrowed), expected);
+    assert_eq!(re.replace(b"a", borrowed), expected);
+}
+
+#[test]
+fn a_haystack_without_a_match_is_borrowed() {
+    let re = Regex::new("(x)").unwrap();
+    assert!(matches!(
+        re.replace_all(b"abc", b"$1"),
+        Cow::Borrowed(b"abc")
+    ));
+    assert!(matches!(
+        re.replace_all(b"abc", b"y"),
+        Cow::Borrowed(b"abc")
+    ));
+}
+
+#[test]
+fn captures_at_sees_the_bytes_before_its_start() {
+    let re = Regex::new(r"\b(\w)").unwrap();
+    let caps = re.captures_at(b"ab c", 1).unwrap();
+    assert_eq!(caps.get(1).unwrap().range(), 3..4);
+}
+
+#[test]
+fn groups_are_read_by_number_and_by_name() {
+    let re = Regex::new(r"(?P<first>\w)(?P<second>\d)?").unwrap();
+    let caps = re.captures(b"-a").unwrap();
+    assert_eq!(caps.get_match().range(), 1..2);
+    assert_eq!(&caps[1], b"a");
+    assert_eq!(&caps["first"], b"a");
+    assert_eq!(caps.name("first").unwrap().range(), 1..2);
+    assert!(caps.get(2).is_none());
+    assert!(caps.name("second").is_none());
+    assert!(caps.name("third").is_none());
+    assert!(caps.get(3).is_none());
+    assert_eq!(caps.len(), 3);
+}
+
+#[test]
+fn the_groups_of_a_match_are_iterated_in_order() {
+    let re = Regex::new("(a)(x)?(b)").unwrap();
+    let caps = re.captures(b"ab").unwrap();
+    let mut groups = caps.iter();
+    assert_eq!(groups.len(), 4);
+    assert_eq!(groups.next().unwrap().unwrap().range(), 0..2);
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups.next().unwrap().unwrap().range(), 0..1);
+    assert!(groups.next().unwrap().is_none());
+    assert_eq!(groups.next().unwrap().unwrap().range(), 1..2);
+    assert!(groups.next().is_none());
+}
+
+#[test]
+fn extract_returns_the_groups_that_took_part_in_the_match() {
+    let re = Regex::new(r"(\d+)-(\d+)|(\w+):(\w+)").unwrap();
+    let found: Vec<_> = re
+        .captures_iter(b"12-34 a:b")
+        .map(|caps| caps.extract::<2>())
+        .collect();
+    assert_eq!(
+        found,
+        [(&b"12-34"[..], [&b"12"[..], b"34"]), (b"a:b", [b"a", b"b"])]
+    );
+}
+
+#[test]
+#[should_panic(expected = "asked for 1 groups, but must ask for 2")]
+fn extract_panics_for_another_number_of_groups() {
+    let re = Regex::new("(a)(b)").unwrap();
+    let _ = re.captures(b"ab").unwrap().extract::<1>();
+}
+
+#[test]
+#[should_panic(expected = "number of capture groups can vary in a match")]
+fn extract_panics_when_the_number_of_groups_varies() {
+    let re = Regex::new("(a)(b)?").unwrap();
+    let _ = re.captures(b"ab").unwrap().extract::<2>();
+}
+
+#[test]
+#[should_panic(expected = "no group at index '2'")]
+fn an_index_without_a_group_panics() {
+    let re = Regex::new("(a)").unwrap();
+    let _ = &re.captures(b"a").unwrap()[2];
+}
+
+#[test]
+#[should_panic(expected = "no group named 'b'")]
+fn a_name_without_a_group_panics() {
+    let re = Regex::new("(?P<a>a)").unwrap();
+    let _ = &re.captures(b"a").unwrap()["b"];
+}
+
+#[test]
+fn groups_agree_where_several_paths_take_the_same_byte() {
+    let mut hays: Vec<Vec<u8>> = vec![b"aab ab  b".to_vec(), b"a, a,a".to_vec()];
+    for len in [1, 63, 64, 65, 8191, 8192, 32766, 32767, 32768, 40000] {
+        hays.push([&b"a".repeat(len)[..], b"b"].concat());
+        hays.push([&b"ab ".repeat(len / 3)[..], b"b"].concat());
+    }
+    let hays: Vec<&[u8]> = hays.iter().map(Vec::as_slice).collect();
+    for pattern in [
+        "(a*)(a*)(b)",
+        "(a|ab|b)*( |b)",
+        "(a*?)(a?)(b)",
+        "(.*)(a|b)(.*)$",
+        "(?:(a)|(a)|(b))*",
+        "((a?)*)*b",
+        "(a|b| )*?( b)",
+    ] {
+        check(pattern, &hays);
+    }
+}
+
+#[test]
+fn groups_agree_where_paths_differ_in_their_assertions() {
+    let hays: &[&[u8]] = &[
+        b"foo",
+        b" foo",
+        b"xfoo",
+        b"foo foo\nfoo",
+        b"\nfoo\n",
+        "\u{e9}foo \u{e9}".as_bytes(),
+    ];
+    for pattern in [
+        "(^| )?(foo)",
+        r"(\b|x?)(\w)",
+        r"(?m)(^|$|\b)*(\w*)",
+        r"(\b|)(\B|)(f|o)",
+        r"(?:(^)|(\b)|())(f?)",
+        r"(?m)(?:(^)|(\n))+(foo)?",
+        r"(?-u)(\b|\B)(o)($|\b)",
+    ] {
+        check(pattern, hays);
+    }
+}
+
+#[test]
+fn groups_agree_when_a_pattern_has_more_states_than_the_table() {
+    let word = "\u{e9}a\u{3b1}\u{65e5}z1".repeat(400);
+    let digits = "0123456789".repeat(200);
+    let hays = [word.as_bytes(), digits.as_bytes(), b"ab"];
+    for pattern in [
+        r"(\w{900})(\w)",
+        r"(\w{1,700})(\w*)",
+        r"(\d{999})(\d)|(a)(b)",
+        r"((?:\w\w)+)(\w?)",
+    ] {
+        check(pattern, &hays);
+    }
+}
+
+#[test]
+fn groups_agree_when_the_table_is_cleared_between_matches() {
+    let words: Vec<String> = (0..2000u32)
+        .map(|i| format!("{:06}", i * 7919 % 1_000_000))
+        .collect();
+    let pattern = format!("({})(-)?", words.join("|"));
+    check(&pattern, &[words.join(" ").as_bytes()]);
+}
+
+#[test]
+fn groups_agree_when_new_rows_do_not_fit_the_marks() {
+    let hay = [&b"aaa"[..], &b"bc".repeat(100), b" ab"].concat();
+    check("(a*)(a[bc]{70})([bc]{130}|b)", &[&hay]);
+    check("(a*)(a(?:bc)*)( |b)", &[&hay]);
 }
