@@ -59,6 +59,8 @@ cargo +nightly fuzz run compare -- -runs=100000
 
 - Commit messages and pull request titles follow Conventional Commits and are a
   single line.
+- Put `!` before the colon of the title of a pull request that breaks the public
+  API on purpose, such as `feat!: ...`. Without it the job `semver` fails.
 - Open a pull request as soon as the change is written, formatted, and linted.
   CI runs the tests, the fuzzing, and CodeQL.
 - Put the `benchmark` label on a pull request that changes a search or the

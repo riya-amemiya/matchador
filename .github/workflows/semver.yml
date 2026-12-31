@@ -1,0 +1,47 @@
+name: Semver
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - ".github/workflows/semver.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  semver:
+    if: ${{ !startsWith(github.head_ref, 'mergify/merge-queue/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Install toolchain
+        run: rustup toolchain install 1.101.0 --profile minimal --no-self-update
+
+      - name: Install cargo-semver-checks
+        env:
+          VERSION: 0.52.0
+          SHA256: 3240d156a489369b42e17dddced9cb4bb3e976dc4a84ab1d93e46e47115e0e4b
+        run: |
+          archive="$RUNNER_TEMP/cargo-semver-checks.tar.gz"
+          curl -sSfL -o "$archive" "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v${VERSION}/cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${SHA256}  ${archive}" | sha256sum --check
+          tar -xzf "$archive" -C "$HOME/.cargo/bin" cargo-semver-checks
+
+      - name: Compare the public API with the base
+        continue-on-error: ${{ contains(github.event.pull_request.title, '!:') }}
+        run: cargo +1.101.0 semver-checks --baseline-rev HEAD^1 --release-type minor

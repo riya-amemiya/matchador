@@ -50,6 +50,12 @@ A Dependabot pull request enters the queue without a review as long as every
 commit is verified, authored by Dependabot or Mergify, and committed by
 `noreply@github.com`.
 
+CI compares the public API of a pull request that changes `src/` or `Cargo.toml`
+with its base through
+[cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks). A
+breaking change fails the check unless the title has `!` before the colon, such
+as `feat!: ...`.
+
 The `benchmark` label runs `cargo bench` on the base and the head of a pull
 request and writes both to the job summary.
 
