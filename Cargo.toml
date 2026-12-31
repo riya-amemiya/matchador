@@ -1,6 +1,6 @@
 [package]
 name = "matchador"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "Regular expression engine for byte slices with the syntax and the leftmost-first matches of the regex crate, and sets of patterns searched in one scan"
 license = "MIT"
@@ -10,7 +10,7 @@ categories = ["text-processing"]
 include = ["/src", "/README.md", "/LICENSE"]
 
 [dependencies]
-haymdall = "0.1.0"
+haymdall = "1.0.0"
 runicode = "1.0.0"
 
 [dev-dependencies]
