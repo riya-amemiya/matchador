@@ -13,13 +13,13 @@ dependencies = [
 
 [[package]]
 name = "haymdall"
-version = "0.1.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce69814a36aa47886430ba5cd40fcec4d3ee2eeffbc693c853aa4ee446b228e6"
+checksum = "1f0027bd892d2773fd129dc6feacccf88e752bd2a087383b954348477d05aa5a"
 
 [[package]]
 name = "matchador"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "haymdall",
  "regex",
